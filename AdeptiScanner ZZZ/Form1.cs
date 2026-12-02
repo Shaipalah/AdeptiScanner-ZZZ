@@ -504,11 +504,8 @@ namespace AdeptiScanner_ZZZ
             }
         }
 
-        private static void ScrollGridDown(Point scrollCursorPos, int scrollTicks, int scrollSleepWait)
+        private static void ScrollGridDown(int scrollTicks, int scrollSleepWait)
         {
-            System.Windows.Forms.Cursor.Position = scrollCursorPos;
-            System.Threading.Thread.Sleep(50);
-
             for (int t = 0; t < scrollTicks; t++)
             {
                 sim.Mouse.VerticalScroll(-1);
@@ -542,18 +539,18 @@ namespace AdeptiScanner_ZZZ
             return Rectangle.FromLTRB(left, top, right, bottom);
         }
 
-        private static List<Point> ResolveBottomRowPoints(
+        private static List<Point> ResolveRowPoints(
             Bitmap gridImg,
             Rectangle gridArea,
             Point gridOffset,
             List<int> colCoords,
-            int referenceBottomY,
+            int referenceRowY,
             int rowSpacing)
         {
             List<Point> detectedLocations = ImageProcessing.getArtifactGrid(gridImg, false, gridOffset);
             List<List<Point>> detectedGrid = ImageProcessing.equalizeGrid(detectedLocations, gridArea.Height / 20, gridArea.Width / 20);
 
-            int targetY = referenceBottomY;
+            int targetY = referenceRowY;
             int maxOffset = Math.Max(rowSpacing / 2, 10);
             int bestDiff = int.MaxValue;
 
@@ -563,7 +560,7 @@ namespace AdeptiScanner_ZZZ
                 {
                     continue;
                 }
-                int diff = Math.Abs(row[0].Y - referenceBottomY);
+                int diff = Math.Abs(row[0].Y - referenceRowY);
                 if (diff <= maxOffset && diff < bestDiff)
                 {
                     bestDiff = diff;
@@ -599,6 +596,7 @@ namespace AdeptiScanner_ZZZ
                 int nextThread = 0;
                 Rectangle gridArea = new Rectangle(savedGameArea.X, savedGameArea.Y, savedDiscArea.X - savedGameArea.X, savedGameArea.Height);
                 Point gridOffset = new Point(gridArea.X, gridArea.Y);
+                Bitmap latestGridImg = null;
 
                 GameVisibilityHandler.bringGameToFront();
 
@@ -622,9 +620,8 @@ namespace AdeptiScanner_ZZZ
 
                 int rowCount = equalizedGrid.Count;
                 List<int> colCoords = equalizedGrid[0].Select(p => p.X).ToList();
-                int initialBottomY = equalizedGrid[rowCount - 1][0].Y;
                 int rowSpacing = rowCount >= 2
-                    ? Math.Max(1, (initialBottomY - equalizedGrid[0][0].Y) / (rowCount - 1))
+                    ? Math.Max(1, (equalizedGrid[rowCount - 1][0].Y - equalizedGrid[0][0].Y) / (rowCount - 1))
                     : gridArea.Height / 5;
                 Point scrollCursorPos = new Point(
                     (equalizedGrid[0][0].X + equalizedGrid[rowCount - 1].Last().X) / 2,
@@ -633,8 +630,26 @@ namespace AdeptiScanner_ZZZ
 
                 AppendStatusText("Detected grid: " + rowCount + "x" + colCoords.Count + " (" + (rowCount * colCoords.Count) + " slots)" + Environment.NewLine, false);
 
-                // Scan rows 0..rowCount-2 directly (they cannot contain trailing empty slots)
-                for (int r = 0; r < rowCount - 1; r++)
+                if (rowCount == 1)
+                {
+                    var onlyRowHashes = ScanGridRow(equalizedGrid[0], saveImages, clickSleepWait, recheckSleepWait, sha1, out bool softCancelled, out bool hardCancelled);
+                    if (hardCancelled)
+                    {
+                        DisposeRowImages(onlyRowHashes);
+                        goto hard_cancel_pos;
+                    }
+                    EnqueueScannedRow(onlyRowHashes, false, ref nextThread);
+                    goto soft_cancel_pos;
+                }
+
+                // Step 1: Scan rows 0..rowCount-2 (rows 0..2 in 4x9), skipping bottom row 3 to avoid ZZZ auto-scroll on click
+                int scanRowIdx = rowCount - 2;
+                int bottomRowIdx = rowCount - 1;
+                int initialScanRowY = equalizedGrid[scanRowIdx][0].Y;
+                int initialBottomRowY = equalizedGrid[bottomRowIdx][0].Y;
+                string lastRowSignature = string.Empty;
+
+                for (int r = 0; r <= scanRowIdx; r++)
                 {
                     var rowHashes = ScanGridRow(equalizedGrid[r], saveImages, clickSleepWait, recheckSleepWait, sha1, out bool softCancelled, out bool hardCancelled);
                     if (hardCancelled)
@@ -642,81 +657,100 @@ namespace AdeptiScanner_ZZZ
                         DisposeRowImages(rowHashes);
                         goto hard_cancel_pos;
                     }
+                    EnqueueScannedRow(rowHashes, false, ref nextThread);
                     if (softCancelled)
                     {
-                        EnqueueScannedRow(rowHashes, false, ref nextThread);
                         goto soft_cancel_pos;
                     }
-                    EnqueueScannedRow(rowHashes, false, ref nextThread);
+                    lastRowSignature = string.Concat(rowHashes.Select(x => x.Hash));
                 }
 
-                // Hold the bottom row until a scroll attempt confirms whether more rows exist below
-                var pendingBottomRow = ScanGridRow(equalizedGrid[rowCount - 1], saveImages, clickSleepWait, recheckSleepWait, sha1, out bool initSoftCancel, out bool initHardCancel);
-                if (initHardCancel)
+                // Step 2: Wheel-scroll 1 row at a time and scan at row 2 (scanRowIdx) until the grid stops changing
+                if (rowCount >= 4)
                 {
-                    DisposeRowImages(pendingBottomRow);
-                    goto hard_cancel_pos;
-                }
-                if (initSoftCancel)
-                {
-                    EnqueueScannedRow(pendingBottomRow, rowCount >= 2, ref nextThread);
-                    goto soft_cancel_pos;
-                }
-
-                // Row-by-row wheel scroll loop until grid stops changing (true end of inventory)
-                while (true)
-                {
-                    if (WaitIfPausedOrCancelled(out bool loopSoftCancel, out bool loopHardCancel))
+                    while (true)
                     {
-                        if (loopHardCancel)
+                        if (WaitIfPausedOrCancelled(out bool loopSoftCancel, out bool loopHardCancel))
                         {
-                            DisposeRowImages(pendingBottomRow);
+                            if (loopHardCancel)
+                            {
+                                latestGridImg?.Dispose();
+                                goto hard_cancel_pos;
+                            }
+                            if (loopSoftCancel)
+                            {
+                                latestGridImg?.Dispose();
+                                goto soft_cancel_pos;
+                            }
+                        }
+
+                        // Position cursor over the grid BEFORE capturing prevGridImg so hover state stays constant
+                        System.Windows.Forms.Cursor.Position = scrollCursorPos;
+                        System.Threading.Thread.Sleep(50);
+                        Bitmap prevGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+
+                        ScrollGridDown(scrollTicks, scrollSleepWait);
+
+                        Bitmap newGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+                        bool gridChanged = ImageProcessing.HaveGridImagesChanged(prevGridImg, newGridImg, compareRegion);
+                        prevGridImg.Dispose();
+
+                        latestGridImg?.Dispose();
+                        latestGridImg = newGridImg;
+
+                        if (!gridChanged)
+                        {
+                            AppendStatusText("Grid unchanged after scroll, scanning final bottom row" + Environment.NewLine, false);
+                            break;
+                        }
+
+                        // After scrolling 1 row down, the newly shifted row sits at scanRowIdx (row 2)
+                        List<Point> scanRowPoints = ResolveRowPoints(newGridImg, gridArea, gridOffset, colCoords, initialScanRowY, rowSpacing);
+                        var rowHashes = ScanGridRow(scanRowPoints, saveImages, clickSleepWait, recheckSleepWait, sha1, out bool rowSoftCancel, out bool rowHardCancel);
+                        if (rowHardCancel)
+                        {
+                            DisposeRowImages(rowHashes);
+                            latestGridImg?.Dispose();
                             goto hard_cancel_pos;
                         }
-                        if (loopSoftCancel)
+
+                        string rowSignature = string.Concat(rowHashes.Select(x => x.Hash));
+                        if (!rowSoftCancel && rowSignature == lastRowSignature)
                         {
-                            EnqueueScannedRow(pendingBottomRow, true, ref nextThread);
+                            // Guard against scrollbar micro-bounce at the bottom duplicating the previous row
+                            DisposeRowImages(rowHashes);
+                            AppendStatusText("Duplicate row detected after scroll, proceeding to final bottom row" + Environment.NewLine, false);
+                            break;
+                        }
+
+                        EnqueueScannedRow(rowHashes, false, ref nextThread);
+                        if (rowSoftCancel)
+                        {
+                            latestGridImg?.Dispose();
                             goto soft_cancel_pos;
                         }
+                        lastRowSignature = rowSignature;
                     }
+                }
 
-                    // Position cursor over the grid BEFORE capturing prevGridImg so hover state stays constant
-                    System.Windows.Forms.Cursor.Position = scrollCursorPos;
-                    System.Threading.Thread.Sleep(50);
-                    Bitmap prevGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+                // Step 3: Final pass on bottom row 3 (bottomRowIdx), stripping trailing empty-slot duplicates
+                List<Point> finalRowPoints = latestGridImg != null
+                    ? ResolveRowPoints(latestGridImg, gridArea, gridOffset, colCoords, initialBottomRowY, rowSpacing)
+                    : equalizedGrid[bottomRowIdx];
+                latestGridImg?.Dispose();
+                latestGridImg = null;
 
-                    ScrollGridDown(scrollCursorPos, scrollTicks, scrollSleepWait);
-
-                    Bitmap newGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
-                    bool gridChanged = ImageProcessing.HaveGridImagesChanged(prevGridImg, newGridImg, compareRegion);
-                    prevGridImg.Dispose();
-
-                    if (!gridChanged)
-                    {
-                        newGridImg.Dispose();
-                        AppendStatusText("Grid unchanged after scroll, reached end of disc list" + Environment.NewLine, false);
-                        EnqueueScannedRow(pendingBottomRow, rowCount >= 2, ref nextThread);
-                        break;
-                    }
-
-                    // Previous bottom row had real rows below it, so keep all columns without stripping
-                    EnqueueScannedRow(pendingBottomRow, false, ref nextThread);
-
-                    List<Point> nextBottomRowPoints = ResolveBottomRowPoints(newGridImg, gridArea, gridOffset, colCoords, initialBottomY, rowSpacing);
-                    newGridImg.Dispose();
-
-                    pendingBottomRow = ScanGridRow(nextBottomRowPoints, saveImages, clickSleepWait, recheckSleepWait, sha1, out bool rowSoftCancel, out bool rowHardCancel);
-                    if (rowHardCancel)
-                    {
-                        DisposeRowImages(pendingBottomRow);
-                        goto hard_cancel_pos;
-                    }
-                    if (rowSoftCancel)
-                    {
-                        EnqueueScannedRow(pendingBottomRow, true, ref nextThread);
-                        goto soft_cancel_pos;
-                    }
-                } // END WHILE RUNNING
+                var finalRowHashes = ScanGridRow(finalRowPoints, saveImages, clickSleepWait, recheckSleepWait, sha1, out bool finalSoftCancel, out bool finalHardCancel);
+                if (finalHardCancel)
+                {
+                    DisposeRowImages(finalRowHashes);
+                    goto hard_cancel_pos;
+                }
+                EnqueueScannedRow(finalRowHashes, true, ref nextThread);
+                if (finalSoftCancel)
+                {
+                    goto soft_cancel_pos;
+                }
 
             soft_cancel_pos:
 
