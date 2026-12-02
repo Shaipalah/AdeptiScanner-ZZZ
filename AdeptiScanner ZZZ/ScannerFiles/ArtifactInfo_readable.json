@@ -1,5 +1,5 @@
 {
-  "DataVersion": "2.7",
+  "DataVersion": "3.4",
   "Sets": [
     {
       "name": {
@@ -103,7 +103,7 @@
     },
     {
       "name": {
-        "Dawn's Bloom'": "DawnsBloom"
+        "Dawn's Bloom": "DawnsBloom"
       }
     },
     {
@@ -123,12 +123,42 @@
     },
     {
       "name": {
-        "Bunny in Wonderland'": "BunnyInWonderland"
+        "Bunny in Wonderland": "BunnyInWonderland"
       }
     },
     {
       "name": {
         "Notes From the Chained": "NotesFromTheChained"
+      }
+    },
+    {
+      "name": {
+        "Wuthering Salon": "WutheringSalon"
+      }
+    },
+    {
+      "name": {
+        "The Sky Ablaze": "TheSkyAblaze"
+      }
+    },
+    {
+      "name": {
+        "Feathered Fate": "FeatheredFate"
+      }
+    },
+    {
+      "name": {
+        "Thorned Rose": "ThornedRose"
+      }
+    },
+    {
+      "name": {
+        "Monument of the Star": "MonumentOfTheStar"
+      }
+    },
+    {
+      "name": {
+        "Bloodwing Nocturne": "BloodwingNocturne"
       }
     }
   ],
@@ -456,6 +486,11 @@
                     {
                         "name": {
                           "Ether DMG Bonus": "ether_dmg_"
+                        }
+                    },
+                    {
+                        "name": {
+                          "Wind DMG Bonus": "wind_dmg_"
                         }
                     }
                 ]
