@@ -64,6 +64,7 @@ namespace AdeptiScanner_ZZZ
         internal string scrollSleepWait_load = "500";
         internal string scrollTestWait_load = "100";
         internal string recheckWait_load = "300";
+        internal string scrollTicks_load = "1";
         internal bool? updateData = null;
         internal bool? updateVersion = null;
         internal string ignoredDataVersion = "";
@@ -353,14 +354,227 @@ namespace AdeptiScanner_ZZZ
             }
         }
 
-        private enum TopScrollConfirmationStage
+        private bool WaitIfPausedOrCancelled(out bool softCancelled, out bool hardCancelled)
         {
-            FirstPass,
-            SecondPass,
-            Done
+            softCancelled = false;
+            hardCancelled = false;
+            while (pauseAuto)
+            {
+                if (hardCancelAuto)
+                {
+                    hardCancelled = true;
+                    return true;
+                }
+                if (softCancelAuto)
+                {
+                    pauseAuto = false;
+                    softCancelled = true;
+                    return true;
+                }
+                System.Threading.Thread.Sleep(200);
+            }
+            if (hardCancelAuto)
+            {
+                hardCancelled = true;
+                return true;
+            }
+            if (softCancelAuto)
+            {
+                softCancelled = true;
+                return true;
+            }
+            return false;
         }
 
-        private void discAuto(bool saveImages, int clickSleepWait = 100, int scrollSleepWait = 1500, int scrollTestWait = 100, int recheckSleepWait = 300)
+        private (string Hash, Bitmap Image) CaptureDiscCard(bool saveImages, int clickSleepWait, int recheckSleepWait, System.Security.Cryptography.SHA1 sha1)
+        {
+            System.Threading.Thread.Sleep(clickSleepWait);
+
+            bool imageHasWhite = false;
+            Bitmap artifactSC = null;
+            byte[] imgBytes;
+            int tries = 0;
+            do
+            {
+                if (tries > 0)
+                {
+                    artifactSC?.Dispose();
+                    AppendStatusText("Image still fading. Possibly increase ClickSleepWait in Advanced. Retry " + tries + "" + Environment.NewLine, false);
+                    System.Threading.Thread.Sleep(recheckSleepWait);
+                }
+                tries++;
+                artifactSC = ImageProcessing.CaptureScreenshot(saveImages, savedDiscArea, true);
+
+                int width = artifactSC.Width;
+                int height = artifactSC.Height;
+                BitmapData imgData = artifactSC.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadWrite, artifactSC.PixelFormat);
+                int numBytes = Math.Abs(imgData.Stride) * height;
+                imgBytes = new byte[numBytes];
+                Marshal.Copy(imgData.Scan0, imgBytes, 0, numBytes);
+                artifactSC.UnlockBits(imgData);
+
+                // Check top of card for pure white text pixels to confirm fade animation is done
+                for (int j = 0; j < 4 * width * (height / 6); j += 4)
+                {
+                    var pixel = imgBytes.AsSpan(j, 4);
+                    if (ImageProcessing.PixelIsColor(pixel, ImageProcessing.GameColor.PerfectWhite))
+                    {
+                        imageHasWhite = true;
+                        break;
+                    }
+                }
+            } while (!imageHasWhite && tries <= 3);
+
+            // Reduce color resolution in the top slot-badge region so single-pixel jitter does not break hashing
+            int simplifiedCheckEnd = (artifactSC.Width * 4) * (artifactSC.Height / 4);
+            const byte highBitsMask = 0b1100_0000;
+            for (int i = 0; i < simplifiedCheckEnd; i++)
+            {
+                imgBytes[i] &= highBitsMask;
+            }
+
+            string hash = string.Concat(sha1.ComputeHash(imgBytes).Select(x => x.ToString("X2")));
+            return (hash, artifactSC);
+        }
+
+        private List<(string Hash, Bitmap Image)> ScanGridRow(
+            List<Point> rowPoints,
+            bool saveImages,
+            int clickSleepWait,
+            int recheckSleepWait,
+            System.Security.Cryptography.SHA1 sha1,
+            out bool softCancelled,
+            out bool hardCancelled)
+        {
+            List<(string Hash, Bitmap Image)> rowHashes = new();
+            softCancelled = false;
+            hardCancelled = false;
+
+            foreach (Point p in rowPoints)
+            {
+                if (WaitIfPausedOrCancelled(out softCancelled, out hardCancelled))
+                {
+                    return rowHashes;
+                }
+
+                clickPos(p.X, p.Y);
+                rowHashes.Add(CaptureDiscCard(saveImages, clickSleepWait, recheckSleepWait, sha1));
+            }
+
+            return rowHashes;
+        }
+
+        private void EnqueueScannedRow(List<(string Hash, Bitmap Image)> rowHashes, bool stripTrailingDuplicates, ref int nextThread)
+        {
+            if (rowHashes == null || rowHashes.Count == 0)
+            {
+                return;
+            }
+
+            // On the final row, trailing empty slots leave the last disc selected and repeat its hash
+            if (stripTrailingDuplicates && rowHashes.Count > 1)
+            {
+                for (int i = rowHashes.Count - 1; i >= 1; i--)
+                {
+                    if (rowHashes[i].Hash != rowHashes[i - 1].Hash)
+                    {
+                        break;
+                    }
+                    rowHashes[i].Image.Dispose();
+                    rowHashes.RemoveAt(i);
+                }
+            }
+
+            foreach (var tup in rowHashes)
+            {
+                threadQueues[nextThread].Enqueue(tup.Image);
+                nextThread = (nextThread + 1) % ThreadCount;
+            }
+        }
+
+        private static void DisposeRowImages(List<(string Hash, Bitmap Image)> rowHashes)
+        {
+            if (rowHashes == null)
+            {
+                return;
+            }
+            foreach (var tup in rowHashes)
+            {
+                tup.Image?.Dispose();
+            }
+        }
+
+        private static void ScrollGridDown(Point scrollCursorPos, int scrollTicks, int scrollSleepWait)
+        {
+            System.Windows.Forms.Cursor.Position = scrollCursorPos;
+            System.Threading.Thread.Sleep(50);
+
+            for (int t = 0; t < scrollTicks; t++)
+            {
+                sim.Mouse.VerticalScroll(-1);
+                if (t + 1 < scrollTicks)
+                {
+                    System.Threading.Thread.Sleep(40);
+                }
+            }
+
+            System.Threading.Thread.Sleep(scrollSleepWait);
+        }
+
+        private static Rectangle ComputeGridCompareRegion(List<List<Point>> equalizedGrid, Point gridOffset, Size gridSize)
+        {
+            int rowCount = equalizedGrid.Count;
+            int colCount = equalizedGrid[0].Count;
+            if (rowCount < 2 || colCount < 2)
+            {
+                return new Rectangle(0, 0, gridSize.Width, gridSize.Height);
+            }
+
+            int colStep = Math.Max(1, (equalizedGrid[0].Last().X - equalizedGrid[0][0].X) / (colCount - 1));
+            int rowStep = Math.Max(1, (equalizedGrid.Last()[0].Y - equalizedGrid[0][0].Y) / (rowCount - 1));
+
+            int left = Math.Max(0, (equalizedGrid[0][0].X - gridOffset.X) - colStep / 2);
+            // Include extra margin on the right so the scrollbar thumb movement is also captured
+            int right = Math.Min(gridSize.Width, (equalizedGrid[0].Last().X - gridOffset.X) + colStep);
+            int top = Math.Max(0, (equalizedGrid[0][0].Y - gridOffset.Y) - rowStep / 2);
+            int bottom = Math.Min(gridSize.Height, (equalizedGrid.Last()[0].Y - gridOffset.Y) + rowStep / 2);
+
+            return Rectangle.FromLTRB(left, top, right, bottom);
+        }
+
+        private static List<Point> ResolveBottomRowPoints(
+            Bitmap gridImg,
+            Rectangle gridArea,
+            Point gridOffset,
+            List<int> colCoords,
+            int referenceBottomY,
+            int rowSpacing)
+        {
+            List<Point> detectedLocations = ImageProcessing.getArtifactGrid(gridImg, false, gridOffset);
+            List<List<Point>> detectedGrid = ImageProcessing.equalizeGrid(detectedLocations, gridArea.Height / 20, gridArea.Width / 20);
+
+            int targetY = referenceBottomY;
+            int maxOffset = Math.Max(rowSpacing / 2, 10);
+            int bestDiff = int.MaxValue;
+
+            foreach (List<Point> row in detectedGrid)
+            {
+                if (row.Count == 0)
+                {
+                    continue;
+                }
+                int diff = Math.Abs(row[0].Y - referenceBottomY);
+                if (diff <= maxOffset && diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    targetY = row[0].Y;
+                }
+            }
+
+            return colCoords.Select(x => new Point(x, targetY)).ToList();
+        }
+
+        private void discAuto(bool saveImages, int clickSleepWait = 200, int scrollSleepWait = 500, int scrollTestWait = 100, int recheckSleepWait = 300, int scrollTicks = 1)
         {
             text_full.Text = "Starting auto-run. ---Press ESCAPE to pause---" + Environment.NewLine;
             autoRunning = true;
@@ -381,7 +595,7 @@ namespace AdeptiScanner_ZZZ
             {
                 Stopwatch runtime = new Stopwatch();
                 runtime.Start();
-                System.Security.Cryptography.SHA1 sha1 = System.Security.Cryptography.SHA1.Create();
+                using System.Security.Cryptography.SHA1 sha1 = System.Security.Cryptography.SHA1.Create();
                 int nextThread = 0;
                 Rectangle gridArea = new Rectangle(savedGameArea.X, savedGameArea.Y, savedDiscArea.X - savedGameArea.X, savedGameArea.Height);
                 Point gridOffset = new Point(gridArea.X, gridArea.Y);
@@ -392,206 +606,116 @@ namespace AdeptiScanner_ZZZ
                 System.Threading.Thread.Sleep(50);
                 System.Windows.Forms.Cursor.Position = new Point(savedGameArea.X, savedGameArea.Y);
                 System.Threading.Thread.Sleep(50);
-                System.Windows.Forms.Cursor.Position = new Point(savedGameArea.X, savedGameArea.Y);
-                System.Threading.Thread.Sleep(50);
 
-                //load current grid/scroll location
-                Bitmap gridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
-                List<Point> artifactLocations = ImageProcessing.getArtifactGrid(gridImg, saveImages, gridOffset);
+                // Detect initial grid (in ZZZ 3.4 16:9 this is 4 full rows x 9 columns = 36 discs)
+                Bitmap initialGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+                List<Point> artifactLocations = ImageProcessing.getArtifactGrid(initialGridImg, saveImages, gridOffset);
                 List<List<Point>> equalizedGrid = ImageProcessing.equalizeGrid(artifactLocations, gridArea.Height / 20, gridArea.Width / 20);
+                Size gridImgSize = initialGridImg.Size;
+                initialGridImg.Dispose();
+
+                if (equalizedGrid.Count == 0 || equalizedGrid[0].Count == 0)
+                {
+                    AppendStatusText("Could not detect any discs in grid" + Environment.NewLine, false);
+                    goto soft_cancel_pos;
+                }
+
                 int rowCount = equalizedGrid.Count;
-                int currRowNum;
-                TopScrollConfirmationStage topScrollConfirmation;
-                string lastRowHash = string.Empty;
+                List<int> colCoords = equalizedGrid[0].Select(p => p.X).ToList();
+                int initialBottomY = equalizedGrid[rowCount - 1][0].Y;
+                int rowSpacing = rowCount >= 2
+                    ? Math.Max(1, (initialBottomY - equalizedGrid[0][0].Y) / (rowCount - 1))
+                    : gridArea.Height / 5;
+                Point scrollCursorPos = new Point(
+                    (equalizedGrid[0][0].X + equalizedGrid[rowCount - 1].Last().X) / 2,
+                    (equalizedGrid[0][0].Y + equalizedGrid[rowCount - 1].Last().Y) / 2);
+                Rectangle compareRegion = ComputeGridCompareRegion(equalizedGrid, gridOffset, gridImgSize);
 
-                if (rowCount <= 2)
+                AppendStatusText("Detected grid: " + rowCount + "x" + colCoords.Count + " (" + (rowCount * colCoords.Count) + " slots)" + Environment.NewLine, false);
+
+                // Scan rows 0..rowCount-2 directly (they cannot contain trailing empty slots)
+                for (int r = 0; r < rowCount - 1; r++)
                 {
-                    currRowNum = 0;
-                    topScrollConfirmation = TopScrollConfirmationStage.Done;
+                    var rowHashes = ScanGridRow(equalizedGrid[r], saveImages, clickSleepWait, recheckSleepWait, sha1, out bool softCancelled, out bool hardCancelled);
+                    if (hardCancelled)
+                    {
+                        DisposeRowImages(rowHashes);
+                        goto hard_cancel_pos;
+                    }
+                    if (softCancelled)
+                    {
+                        EnqueueScannedRow(rowHashes, false, ref nextThread);
+                        goto soft_cancel_pos;
+                    }
+                    EnqueueScannedRow(rowHashes, false, ref nextThread);
                 }
-                else
+
+                // Hold the bottom row until a scroll attempt confirms whether more rows exist below
+                var pendingBottomRow = ScanGridRow(equalizedGrid[rowCount - 1], saveImages, clickSleepWait, recheckSleepWait, sha1, out bool initSoftCancel, out bool initHardCancel);
+                if (initHardCancel)
                 {
-                    // more than 2 rows, need precautions in case clicking top row will scroll us
-                    currRowNum = 1;
-                    topScrollConfirmation = TopScrollConfirmationStage.FirstPass;
-                    AppendStatusText("Checking if upwards scroll is possible" + Environment.NewLine, false);
+                    DisposeRowImages(pendingBottomRow);
+                    goto hard_cancel_pos;
+                }
+                if (initSoftCancel)
+                {
+                    EnqueueScannedRow(pendingBottomRow, rowCount >= 2, ref nextThread);
+                    goto soft_cancel_pos;
                 }
 
-                while (currRowNum < rowCount && equalizedGrid[currRowNum].Count > 0)
+                // Row-by-row wheel scroll loop until grid stops changing (true end of inventory)
+                while (true)
                 {
-                    List<(string Hash, Bitmap Image)> thisRowHashes = new();
-                    foreach (Point p in equalizedGrid[currRowNum])
+                    if (WaitIfPausedOrCancelled(out bool loopSoftCancel, out bool loopHardCancel))
                     {
-                        while (pauseAuto)
+                        if (loopHardCancel)
                         {
-                            if (hardCancelAuto)
-                            {
-                                goto hard_cancel_pos;
-                            }
-                            if (softCancelAuto)
-                            {
-                                pauseAuto = false;
-                                goto soft_cancel_pos;
-                            }
-                            System.Threading.Thread.Sleep(1000);
+                            DisposeRowImages(pendingBottomRow);
+                            goto hard_cancel_pos;
                         }
-
-                        clickPos(p.X, p.Y);
-                        System.Threading.Thread.Sleep(clickSleepWait);
-
-                        bool imageHasWhite = false;
-                        Bitmap artifactSC = null;
-                        byte[] imgBytes;
-                        int tries = 0;
-                        do
+                        if (loopSoftCancel)
                         {
-                            if (tries > 0)
-                            {
-                                AppendStatusText("Image still fading. Possibly increase ClickSleepWait in Advanced. Retry " + tries + "" + Environment.NewLine, false);
-                                System.Threading.Thread.Sleep(recheckSleepWait);
-                            }
-                            tries++;
-                            artifactSC = ImageProcessing.CaptureScreenshot(saveImages, savedDiscArea, true);
-
-                            //check if artifact already found using hash of pixels
-                            int width = artifactSC.Width;
-                            int height = artifactSC.Height;
-                            BitmapData imgData = artifactSC.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadWrite, artifactSC.PixelFormat);
-                            int numBytes = Math.Abs(imgData.Stride) * height;
-                            imgBytes = new byte[numBytes];
-                            Marshal.Copy(imgData.Scan0, imgBytes, 0, numBytes);
-                            //int PixelSize = 4; //ARGB, reverse order
-                            artifactSC.UnlockBits(imgData);
-
-                            // check beginning of image for perfectly white pixels, to confirm fade is done
-                            for (int j = 0; j < 4 * width * (height / 6); j += 4)
-                            {
-                                var pixel = imgBytes.AsSpan(j, 4);
-                                if (ImageProcessing.PixelIsColor(pixel, ImageProcessing.GameColor.PerfectWhite))
-                                {
-                                    imageHasWhite = true;
-                                    break;
-                                }
-                            }
-
-                        } while (!imageHasWhite && tries <= 3);
-
-                        // there's a rare issue where singular pixels in the "slot badge" are slightly inconsistent
-                        // to deal with this, the color resolution for the hash is reduced in roughly the affected area
-                        // since we still differentiate text vs background, hash is still reliable
-                        int simplifiedCheckEnd = (artifactSC.Width * 4) * (artifactSC.Height / 4);
-                        const byte highBitsMask = 0b1100_0000;
-                        for (int i = 0; i < simplifiedCheckEnd; i++)
-                        {
-                            imgBytes[i] &= highBitsMask;
-                        }
-
-                        //https://stackoverflow.com/a/800469 with some liberty
-                        string hash = string.Concat(sha1.ComputeHash(imgBytes).Select(x => x.ToString("X2")));
-                        
-                        thisRowHashes.Add((hash, artifactSC));
-                    }
-
-
-                    string thisRowHash = string.Concat(thisRowHashes.Select(x => x.Hash));
-
-                    bool enqueue;
-                    bool increment;
-                    int? sleepRowTarget;
-                    if (topScrollConfirmation is TopScrollConfirmationStage.FirstPass)
-                    {
-                        // Checking if clicking first row causes scroll
-                        // First pass is just to set up lastRowHash for second pass.
-                        enqueue = false;
-                        increment = false;
-                        sleepRowTarget = 0;
-                        topScrollConfirmation = TopScrollConfirmationStage.SecondPass;
-                    }
-                    else if (topScrollConfirmation is TopScrollConfirmationStage.SecondPass)
-                    {
-                        // Checking if clicking first row caused scroll
-                        if (thisRowHash == lastRowHash)
-                        {
-                            // No scroll, start on row 0 and ignore these results
-                            enqueue = false;
-                            increment = false;
-                            sleepRowTarget = null;
-                            currRowNum = 0;
-                        } 
-                        else
-                        {
-                            // Scroll happened! This was the top row on first pass, so keep results and go down from here
-                            enqueue = true;
-                            increment = true;
-                            sleepRowTarget = null;
-                        }
-                        // Now good to go for normal operations
-                        topScrollConfirmation = TopScrollConfirmationStage.Done;
-                    }
-                    else if (currRowNum == rowCount - 2 && rowCount > 2)
-                    {
-                        // Second-to-last row on screen may be repeatedly used, as clicking final row may scroll
-                        if (thisRowHash == lastRowHash)
-                        {
-                            // Results repeated, stop repeating row
-                            enqueue = false;
-                            increment = true;
-                            sleepRowTarget = null;
-                        }
-                        else
-                        {
-                            // Results differ, click final row to scroll, but repeat this row for now
-                            enqueue = true;
-                            increment = false;
-                            sleepRowTarget = currRowNum + 1;
-                        }
-                    }
-                    else
-                    {
-                        // Rows without possible scrolling to account for
-                        enqueue = true;
-                        increment = true;
-                        sleepRowTarget = null;
-                    }
-
-                    lastRowHash = thisRowHash;
-
-                    if (enqueue)
-                    {
-                        // last row can have empty spots, resulting in duplication of final item. Remove those
-                        if (currRowNum == rowCount - 1 && rowCount != 1)
-                        {
-                            for (int i = thisRowHashes.Count - 1; i >= 1; i--)
-                            {
-                                if (thisRowHashes[i].Hash != thisRowHashes[i - 1].Hash)
-                                {
-                                    break;
-                                }
-
-                                thisRowHashes.RemoveAt(i);
-                            }
-                        }
-
-                        foreach (var tup in thisRowHashes)
-                        {
-                            //queue up processing of artifact
-                            threadQueues[nextThread].Enqueue(tup.Image);
-                            nextThread = (nextThread + 1) % ThreadCount;
+                            EnqueueScannedRow(pendingBottomRow, true, ref nextThread);
+                            goto soft_cancel_pos;
                         }
                     }
 
-                    if (sleepRowTarget.HasValue)
+                    // Position cursor over the grid BEFORE capturing prevGridImg so hover state stays constant
+                    System.Windows.Forms.Cursor.Position = scrollCursorPos;
+                    System.Threading.Thread.Sleep(50);
+                    Bitmap prevGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+
+                    ScrollGridDown(scrollCursorPos, scrollTicks, scrollSleepWait);
+
+                    Bitmap newGridImg = ImageProcessing.CaptureScreenshot(saveImages, gridArea, true);
+                    bool gridChanged = ImageProcessing.HaveGridImagesChanged(prevGridImg, newGridImg, compareRegion);
+                    prevGridImg.Dispose();
+
+                    if (!gridChanged)
                     {
-                        Point p = equalizedGrid[sleepRowTarget.Value][0];
-                        clickPos(p.X, p.Y);
-                        System.Threading.Thread.Sleep(scrollSleepWait);
+                        newGridImg.Dispose();
+                        AppendStatusText("Grid unchanged after scroll, reached end of disc list" + Environment.NewLine, false);
+                        EnqueueScannedRow(pendingBottomRow, rowCount >= 2, ref nextThread);
+                        break;
                     }
 
-                    if (increment)
-                    {
-                        currRowNum++;
-                    }
+                    // Previous bottom row had real rows below it, so keep all columns without stripping
+                    EnqueueScannedRow(pendingBottomRow, false, ref nextThread);
 
+                    List<Point> nextBottomRowPoints = ResolveBottomRowPoints(newGridImg, gridArea, gridOffset, colCoords, initialBottomY, rowSpacing);
+                    newGridImg.Dispose();
+
+                    pendingBottomRow = ScanGridRow(nextBottomRowPoints, saveImages, clickSleepWait, recheckSleepWait, sha1, out bool rowSoftCancel, out bool rowHardCancel);
+                    if (rowHardCancel)
+                    {
+                        DisposeRowImages(pendingBottomRow);
+                        goto hard_cancel_pos;
+                    }
+                    if (rowSoftCancel)
+                    {
+                        EnqueueScannedRow(pendingBottomRow, true, ref nextThread);
+                        goto soft_cancel_pos;
+                    }
                 } // END WHILE RUNNING
 
             soft_cancel_pos:
@@ -907,18 +1031,21 @@ namespace AdeptiScanner_ZZZ
             hardCancelAuto = false;
 
             int.TryParse(text_clickSleepWait.Text, out int clickSleepWait);
-            if (clickSleepWait == 0)
-                clickSleepWait = 300;
+            if (clickSleepWait <= 0)
+                clickSleepWait = 200;
             int.TryParse(text_ScrollSleepWait.Text, out int scrollSleepWait);
-            if (scrollSleepWait == 0)
-                scrollSleepWait = 1500;
+            if (scrollSleepWait <= 0)
+                scrollSleepWait = 500;
             int.TryParse(text_ScrollTestWait.Text, out int scrollTestWait);
-            if (scrollTestWait == 0)
+            if (scrollTestWait <= 0)
                 scrollTestWait = 100;
             int.TryParse(text_RecheckWait.Text, out int recheckWait);
-            if (recheckWait == 0)
+            if (recheckWait <= 0)
                 recheckWait = 300;
-            discAuto(false, clickSleepWait, scrollSleepWait, scrollTestWait, recheckWait);
+            int.TryParse(text_ScrollTicks.Text, out int scrollTicks);
+            if (scrollTicks <= 0)
+                scrollTicks = 1;
+            discAuto(false, clickSleepWait, scrollSleepWait, scrollTestWait, recheckWait, scrollTicks);
         }
 
         private void button_resume_Click(object sender, EventArgs e)
@@ -1071,6 +1198,10 @@ namespace AdeptiScanner_ZZZ
             {
                 recheckWait_load = settings["recheckWait"].ToObject<string>();
             }
+            if (settings.ContainsKey("scrollTicks"))
+            {
+                scrollTicks_load = settings["scrollTicks"].ToObject<string>();
+            }
             if (settings.ContainsKey("updateData"))
             {
                 updateData = settings["updateData"].ToObject<bool>();
@@ -1115,6 +1246,7 @@ namespace AdeptiScanner_ZZZ
             text_ScrollSleepWait.Text = scrollSleepWait_load;
             text_ScrollTestWait.Text = scrollTestWait_load;
             text_RecheckWait.Text = recheckWait_load;
+            text_ScrollTicks.Text = scrollTicks_load;
             enkaTab.text_UID.Text = uid;
             if (updateData.HasValue)
                 checkBox_updateData.Checked = updateData.Value;
@@ -1336,6 +1468,7 @@ namespace AdeptiScanner_ZZZ
             settings["scrollSleepWait"] = text_ScrollSleepWait.Text;
             settings["scrollTestWait"] = text_ScrollTestWait.Text;
             settings["recheckWait"] = text_RecheckWait.Text;
+            settings["scrollTicks"] = text_ScrollTicks.Text;
             if (updateData.HasValue)
                 settings["updateData"] = updateData.Value;
             if (updateVersion.HasValue)

@@ -68,6 +68,8 @@ namespace AdeptiScanner_ZZZ
             text_ScrollTestWait = new System.Windows.Forms.TextBox();
             label_scrolltestwait = new System.Windows.Forms.Label();
             text_ScrollSleepWait = new System.Windows.Forms.TextBox();
+            label_scrollTicks = new System.Windows.Forms.Label();
+            text_ScrollTicks = new System.Windows.Forms.TextBox();
             tableLayoutPanel3 = new System.Windows.Forms.TableLayoutPanel();
             checkBox_updateData = new System.Windows.Forms.CheckBox();
             checkBox_ProcessHandleFeatures = new System.Windows.Forms.CheckBox();
@@ -462,6 +464,8 @@ namespace AdeptiScanner_ZZZ
             tableLayoutPanel2.Controls.Add(text_ScrollTestWait, 1, 2);
             tableLayoutPanel2.Controls.Add(label_scrolltestwait, 0, 2);
             tableLayoutPanel2.Controls.Add(text_ScrollSleepWait, 1, 1);
+            tableLayoutPanel2.Controls.Add(label_scrollTicks, 2, 0);
+            tableLayoutPanel2.Controls.Add(text_ScrollTicks, 2, 1);
             tableLayoutPanel2.Controls.Add(tableLayoutPanel3, 0, 4);
             tableLayoutPanel2.Dock = System.Windows.Forms.DockStyle.Fill;
             tableLayoutPanel2.Location = new System.Drawing.Point(4, 3);
@@ -597,6 +601,27 @@ namespace AdeptiScanner_ZZZ
             text_ScrollSleepWait.Name = "text_ScrollSleepWait";
             text_ScrollSleepWait.Size = new System.Drawing.Size(141, 23);
             text_ScrollSleepWait.TabIndex = 11;
+            // 
+            // label_scrollTicks
+            // 
+            label_scrollTicks.AutoSize = true;
+            label_scrollTicks.Dock = System.Windows.Forms.DockStyle.Fill;
+            label_scrollTicks.Location = new System.Drawing.Point(303, 0);
+            label_scrollTicks.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+            label_scrollTicks.Name = "label_scrollTicks";
+            label_scrollTicks.Size = new System.Drawing.Size(143, 28);
+            label_scrollTicks.TabIndex = 21;
+            label_scrollTicks.Text = "ScrollTicks/Row";
+            label_scrollTicks.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            // 
+            // text_ScrollTicks
+            // 
+            text_ScrollTicks.Dock = System.Windows.Forms.DockStyle.Fill;
+            text_ScrollTicks.Location = new System.Drawing.Point(303, 31);
+            text_ScrollTicks.Margin = new System.Windows.Forms.Padding(4, 3, 4, 3);
+            text_ScrollTicks.Name = "text_ScrollTicks";
+            text_ScrollTicks.Size = new System.Drawing.Size(143, 23);
+            text_ScrollTicks.TabIndex = 22;
             // 
             // tableLayoutPanel3
             // 
@@ -767,6 +792,8 @@ namespace AdeptiScanner_ZZZ
         private System.Windows.Forms.TextBox text_ScrollTestWait;
         private System.Windows.Forms.Label label_scrolltestwait;
         private System.Windows.Forms.TextBox text_ScrollSleepWait;
+        private System.Windows.Forms.Label label_scrollTicks;
+        private System.Windows.Forms.TextBox text_ScrollTicks;
         private System.Windows.Forms.TableLayoutPanel tableLayoutPanel3;
         private System.Windows.Forms.CheckBox checkBox_updateData;
         private System.Windows.Forms.CheckBox checkBox_ProcessHandleFeatures;

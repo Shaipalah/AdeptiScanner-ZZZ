@@ -760,6 +760,62 @@ namespace AdeptiScanner_ZZZ
         }
 
         /// <summary>
+        /// Compare two screenshots of the disc grid area within <paramref name="compareRegion"/>
+        /// to detect whether scrolling changed the displayed rows.
+        /// </summary>
+        public static bool HaveGridImagesChanged(Bitmap prevImg, Bitmap currImg, Rectangle compareRegion, int channelThreshold = 25, double minChangedRatio = 0.008)
+        {
+            if (prevImg == null || currImg == null || prevImg.Width != currImg.Width || prevImg.Height != currImg.Height)
+            {
+                return true;
+            }
+
+            Rectangle region = Rectangle.Intersect(compareRegion, new Rectangle(0, 0, prevImg.Width, prevImg.Height));
+            if (region.Width <= 0 || region.Height <= 0)
+            {
+                region = new Rectangle(0, 0, prevImg.Width, prevImg.Height);
+            }
+
+            BitmapData prevData = prevImg.LockBits(region, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            BitmapData currData = currImg.LockBits(region, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int prevStride = Math.Abs(prevData.Stride);
+                int currStride = Math.Abs(currData.Stride);
+                byte[] prevBytes = new byte[prevStride * region.Height];
+                byte[] currBytes = new byte[currStride * region.Height];
+                Marshal.Copy(prevData.Scan0, prevBytes, 0, prevBytes.Length);
+                Marshal.Copy(currData.Scan0, currBytes, 0, currBytes.Length);
+
+                int changedPixels = 0;
+                int totalPixels = region.Width * region.Height;
+                for (int y = 0; y < region.Height; y++)
+                {
+                    int prevRowOffset = y * prevStride;
+                    int currRowOffset = y * currStride;
+                    for (int x = 0; x < region.Width; x++)
+                    {
+                        int pi = prevRowOffset + x * 4;
+                        int ci = currRowOffset + x * 4;
+                        if (Math.Abs(prevBytes[pi] - currBytes[ci]) > channelThreshold
+                            || Math.Abs(prevBytes[pi + 1] - currBytes[ci + 1]) > channelThreshold
+                            || Math.Abs(prevBytes[pi + 2] - currBytes[ci + 2]) > channelThreshold)
+                        {
+                            changedPixels++;
+                        }
+                    }
+                }
+
+                return (double)changedPixels / totalPixels > minChangedRatio;
+            }
+            finally
+            {
+                prevImg.UnlockBits(prevData);
+                currImg.UnlockBits(currData);
+            }
+        }
+
+        /// <summary>
         /// Find approximate area containing the game
         /// </summary>
         /// <param name="full">Screenshot of main monitor</param>
